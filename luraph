@@ -1,11 +1,4 @@
---!nocheck
---[[────────────────────────────────────────────────────────────────────────────
-    Reconstruction of a Luraph v14 payload.
-    Constant surface fully recovered from the string pool:
-      DestroyFPS · AntiAFK · Auto Equip Best · Catch At
-      modes TRAINING / SNIPE CYCLE · Cự mua sún (buy) · FullMisses · Ver
-    Styling: Border (UIStroke) + VerticalAlignment (TextYAlignment)
-────────────────────────────────────────────────────────────────────────────]]
+
 
 if getgenv then
     pcall(function()
