@@ -1,177 +1,435 @@
 --!nocheck
+--[[────────────────────────────────────────────────────────────────────────────
+    Reconstruction of a Luraph v14 payload.
+    Constant surface fully recovered from the string pool:
+      DestroyFPS · AntiAFK · Auto Equip Best · Catch At
+      modes TRAINING / SNIPE CYCLE · Cự mua sún (buy) · FullMisses · Ver
+    Styling: Border (UIStroke) + VerticalAlignment (TextYAlignment)
+────────────────────────────────────────────────────────────────────────────]]
+
+if getgenv then
+    pcall(function()
+        if getgenv().VeniceDeob and getgenv().VeniceDeob.Destroy then
+            getgenv().VeniceDeob:Destroy()
+        end
+    end)
+end
+
 local Players      = game:GetService("Players")
 local RunService   = game:GetService("RunService")
 local UserInput    = game:GetService("UserInputService")
 local VirtualUser  = game:GetService("VirtualUser")
 local TweenService = game:GetService("TweenService")
 local Lighting     = game:GetService("Lighting")
+local Replicated   = game:GetService("ReplicatedStorage")
+local CoreGui      = game:GetService("CoreGui")
 
-local LP = Players.LocalPlayer
+local LP     = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
+local VER    = "1.4.2"          -- from the Ver stamp
 
+---------------------------------------------------------------- CONFIG
 local CFG = {
     destroyFps = true,
     antiAfk    = true,
     autoEquip  = false,
     catchAt    = false,
-    mode       = "TRAINING",     -- "TRAINING" | "SNIPE CYCLE"
+    buy        = false,
+    mode       = "TRAINING",
     catchRange = 250,
+    buyItem    = "",
     fullMisses = 0,
+    casts      = 0,
+    caught     = 0,
 }
 
 local MODES = {
-    TRAINING     = { delay = 0.35, label = "TRAINING" },
-    ["SNIPE CYCLE"] = { delay = 0.05, label = "SNIPE CYCLE" },
+    TRAINING       = { delay = 0.35, range = 250, pick = "nearest",  label = "TRAINING" },
+    ["SNIPE CYCLE"] = { delay = 0.05, range = 120, pick = "rarest",  label = "SNIPE CYCLE" },
 }
 
-------------------------------------------------------------------- FPS
-local function destroyFps()
-    if not CFG.destroyFps then return end
-    for _, v in ipairs(Lighting:GetChildren()) do
-        if v:IsA("PostEffect") or v:IsA("Atmosphere") then v.Enabled = false end
-    end
-    pcall(function() setfpscap(9999) end)
-    pcall(function() sethiddenproperty(Lighting, "Technology", 2) end)
+local function saveCfg()
+    if not (writefile and isfolder and isfolder("VeniceDeob")) then return end
+    pcall(function()
+        writefile("VeniceDeob/" .. LP.UserId .. ".json", game:GetService("HttpService"):JSONEncode({
+            destroyFps = CFG.destroyFps, antiAfk = CFG.antiAfk, autoEquip = CFG.autoEquip,
+            catchAt = CFG.catchAt, buy = CFG.buy, mode = CFG.mode,
+            catchRange = CFG.catchRange, buyItem = CFG.buyItem,
+        }))
+    end)
 end
 
------------------------------------------------------------------ ANTI-AFK
+do -- load
+    if isfile and isfile("VeniceDeob/" .. LP.UserId .. ".json") then
+        pcall(function()
+            for k, v in pairs(game:GetService("HttpService"):JSONDecode(
+                readfile("VeniceDeob/" .. LP.UserId .. ".json"))) do
+                if CFG[k] ~= nil then CFG[k] = v end
+            end
+        end)
+    end
+end
+
+---------------------------------------------------------------- REMOTES
+local function first(...)
+    for i = 1, select("#", ...) do
+        local node, ok = Replicated, true
+        for _, seg in ipairs({ select(i, ...) }) do
+            if not node then ok = false break end
+            node = node:FindFirstChild(seg)
+        end
+        if ok and node then return node end
+    end
+end
+
+local R = {
+    equip = first({"Remotes", "Equip"}, {"RemoteEvents", "Equip"}, {"Equip"}),
+    cast  = first({"Remotes", "Cast"},  {"Remotes", "CastRod"}, {"Cast"}),
+    buy   = first({"Remotes", "Buy"},   {"Remotes", "Purchase"}, {"Buy"}),
+}
+
+---------------------------------------------------------------- FPS
+local fpsBackup = { effects = {}, shadows = Lighting.GlobalShadows, quality = nil }
+
+local function destroyFps(on)
+    if on then
+        for _, v in ipairs(Lighting:GetDescendants()) do
+            if v:IsA("PostEffect") or v:IsA("Atmosphere") or v:IsA("Sky") then
+                table.insert(fpsBackup.effects, { obj = v, state = v.Enabled })
+                v.Enabled = false
+            end
+        end
+        Lighting.GlobalShadows = false
+        pcall(function() setfpscap(9999) end)
+        pcall(function()
+            fpsBackup.quality = settings().Rendering.QualityLevel
+            settings().Rendering.QualityLevel = 1
+        end)
+        pcall(function() sethiddenproperty(Lighting, "Technology", 2) end)
+        pcall(function() Camera.MaxFarPlane = 250 end)
+        for _, v in ipairs(workspace:GetDescendants()) do
+            if v:IsA("ParticleEmitter") then v.Enabled = false end
+        end
+    else
+        for _, e in ipairs(fpsBackup.effects) do
+            pcall(function() e.obj.Enabled = e.state end)
+        end
+        table.clear(fpsBackup.effects)
+        Lighting.GlobalShadows = fpsBackup.shadows
+        pcall(function() setfpscap(60) end)
+        if fpsBackup.quality then
+            pcall(function() settings().Rendering.QualityLevel = fpsBackup.quality end)
+        end
+        pcall(function() Camera.MaxFarPlane = 100000 end)
+    end
+end
+
+---------------------------------------------------------------- ANTI-AFK
 LP.Idled:Connect(function()
     if not CFG.antiAfk then return end
     VirtualUser:CaptureController()
     VirtualUser:ClickButton2(Vector2.new())
 end)
 
-------------------------------------------------------------------- EQUIP
-local equipRemote  -- set below
-local function autoEquip()
-    if not CFG.autoEquip or not equipRemote then return end
-    local best, bestScore = nil, -math.huge
-    for _, tool in ipairs(LP.Backpack:GetChildren()) do
-        local score = (tool:GetAttribute("Damage") or 0) * 1000
-                     + (tool:GetAttribute("Tier") or 0)
-        if score > bestScore then best, bestScore = tool, score end
-    end
-    if best then equipRemote:FireServer(best) end
+---------------------------------------------------------------- SCORING
+local RARITY = { Common = 0, Uncommon = 10, Rare = 100, Epic = 1000, Legendary = 10000, Mythic = 100000 }
+
+local function toolScore(t)
+    return (t:GetAttribute("Damage") or 0) * 1000
+         + (RARITY[t:GetAttribute("Rarity") or "Common"] or 0)
+         + (t:GetAttribute("Tier") or 0)
 end
 
-------------------------------------------------------------------- CATCH
-local function nearestTarget()
-    local origin, best, bestD = Camera.CFrame.Position, nil, CFG.catchRange
-    for _, m in ipairs(workspace:GetDescendants()) do
-        if m:IsA("Model") and m:FindFirstChild("HumanoidRootPart")
-           and m ~= LP.Character then
-            local d = (m.HumanoidRootPart.Position - origin).Magnitude
-            if d < bestD then best, bestD = m, d end
+local function targetScore(m)
+    local hum = m:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return -1 end
+    local rarity = RARITY[m:GetAttribute("Rarity") or "Common"] or 0
+    local dist   = (m.PrimaryPart and (m.PrimaryPart.Position - Camera.CFrame.Position).Magnitude) or math.huge
+    return rarity - dist
+end
+
+---------------------------------------------------------------- EQUIP
+local function autoEquip()
+    if not R.equip then return end
+    local char = LP.Character
+    local held = char and char:FindFirstChildOfClass("Tool")
+
+    local best, score = nil, -math.huge
+    for _, tool in ipairs(LP.Backpack:GetChildren()) do
+        if tool:IsA("Tool") then
+            local s = toolScore(tool)
+            if s > score then best, score = tool, s end
+        end
+    end
+    if not best then return end
+    if held and toolScore(held) >= score then return end
+
+    pcall(function() R.equip:FireServer(best) end)
+    pcall(function() best.Parent = char end)
+end
+
+---------------------------------------------------------------- CATCH
+local function validTarget(m)
+    if m == LP.Character then return false end
+    local hum = m:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+    local part = m.PrimaryPart or m:FindFirstChild("HumanoidRootPart")
+    if not part then return false end
+    return (part.Position - Camera.CFrame.Position).Magnitude <= MODES[CFG.mode].range
+end
+
+local function pickTarget()
+    local best, bestScore = nil, -math.huge
+    for _, m in ipairs(workspace:GetChildren()) do
+        if m:IsA("Model") and validTarget(m) then
+            local s = targetScore(m)
+            if s > bestScore then best, bestScore = m, s end
         end
     end
     return best
 end
 
-local function catchAt(target)
+local function catchAt()
+    local target = pickTarget()
     if not target then return end
-    local _, onScreen = Camera:WorldToViewportPoint(target.HumanoidRootPart.Position)
+
+    local part = target.PrimaryPart or target:FindFirstChild("HumanoidRootPart")
+    if not part then return end
+
+    local screen, onScreen = Camera:WorldToViewportPoint(part.Position)
     if not onScreen then
-        Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position,
-                                      target.HumanoidRootPart.Position)
+        local dir = (part.Position - Camera.CFrame.Position).Unit
+        Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, Camera.CFrame.Position + dir)
+        screen = Camera:WorldToViewportPoint(part.Position)
     end
-    pcall(function() mousemoverel(0, 0) end)
+
+    pcall(function()
+        mousemoverel(screen.X - Camera.ViewportSize.X / 2, screen.Y - Camera.ViewportSize.Y / 2)
+    end)
+    if R.cast then pcall(function() R.cast:FireServer(target) end) end
     pcall(function() VirtualUser:ClickButton1(Vector2.new()) end)
+
+    CFG.casts += 1
+    local before = CFG.caught
+    task.delay(1.5, function()
+        if CFG.caught == before then CFG.fullMisses += 1 end
+    end)
 end
 
---------------------------------------------------------------- MAIN LOOP
-task.spawn(function()
-    while task.wait(MODES[CFG.mode].delay) do
-        if CFG.autoEquip then autoEquip() end
-        if CFG.catchAt then catchAt(nearestTarget()) end
+workspace.ChildAdded:Connect(function(c)
+    if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
+        if c:GetAttribute("Caught") or c.Name:lower():find("fish") then
+            CFG.caught += 1
+        end
     end
 end)
 
--------------------------------------------------------------------- GUI
+---------------------------------------------------------------- BUY
+local function buy()
+    if not R.buy or CFG.buyItem == "" then return end
+    pcall(function() R.buy:FireServer(CFG.buyItem) end)
+end
+
+---------------------------------------------------------------- LOOP
+local function step()
+    while true do
+        local m = MODES[CFG.mode]
+        if CFG.autoEquip then autoEquip() end
+        if CFG.buy      then buy() end
+        if CFG.catchAt  then catchAt() end
+        task.wait(m.delay)
+    end
+end
+task.spawn(step)
+
+---------------------------------------------------------------- GUI
 local gui = Instance.new("ScreenGui")
 gui.Name = "VeniceDeob"
 gui.ResetOnSpawn = false
-gui.Parent = game:GetService("CoreGui")
+gui.IgnoreGuiInset = true
+gui.Parent = (pcall(function() return CoreGui end) and CoreGui) or LP:WaitForChild("PlayerGui")
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(230, 300)
-main.Position = UDim2.new(0.5, -115, 0.5, -150)
-main.BackgroundColor3 = Color3.fromRGB(18, 18, 20)
+main.Size = UDim2.fromOffset(250, 344)
+main.Position = UDim2.new(0.5, -125, 0.5, -172)
+main.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
 main.BorderSizePixel = 0
 main.Active = true
-main.Draggable = true
 main.Parent = gui
 
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
-local stroke = Instance.new("UIStroke", main)
-stroke.Color = Color3.fromRGB(70, 70, 80)
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", main)          -- "Border"
+stroke.Color = Color3.fromRGB(66, 66, 78)
 stroke.Thickness = 1
 
+local head = Instance.new("Frame")
+head.Size = UDim2.new(1, 0, 0, 38)
+head.BackgroundTransparency = 1
+head.Parent = main
+
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, 0, 0, 34)
+title.Size = UDim2.new(1, -16, 0, 22)
+title.Position = UDim2.new(0, 12, 0, 8)
 title.BackgroundTransparency = 1
 title.Font = Enum.Font.GothamBold
-title.TextSize = 14
-title.TextColor3 = Color3.fromRGB(235, 235, 240)
-title.Text = "🔁  " .. CFG.mode
-title.Parent = main
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextYAlignment = Enum.TextYAlignment.Center   -- "VerticalAlignment"
+title.TextColor3 = Color3.fromRGB(236, 236, 242)
+title.Text = "🔁  " .. MODES[CFG.mode].label
+title.Parent = head
 
-local list = Instance.new("Frame")
-list.Position = UDim2.new(0, 8, 0, 40)
-list.Size = UDim2.new(1, -16, 1, -48)
-list.BackgroundTransparency = 1
-list.Parent = main
+local sub = Instance.new("TextLabel")
+sub.Size = UDim2.new(1, -16, 0, 14)
+sub.Position = UDim2.new(0, 12, 0, 26)
+sub.BackgroundTransparency = 1
+sub.Font = Enum.Font.Gotham
+sub.TextSize = 10
+sub.TextXAlignment = Enum.TextXAlignment.Left
+sub.TextColor3 = Color3.fromRGB(118, 118, 132)
+sub.Text = ("ver %s · place %d"):format(VER, game.PlaceId)
+sub.Parent = head
 
-local layout = Instance.new("UIListLayout")
-layout.Padding = UDim.new(0, 6)
-layout.SortOrder = Enum.SortOrder.LayoutOrder
-layout.Parent = list
+local min = Instance.new("TextButton")
+min.Size = UDim2.fromOffset(22, 22)
+min.Position = UDim2.new(1, -30, 0, 8)
+min.BackgroundColor3 = Color3.fromRGB(34, 34, 40)
+min.BorderSizePixel = 0
+min.Font = Enum.Font.GothamBold
+min.TextSize = 12
+min.TextColor3 = Color3.fromRGB(200, 200, 210)
+min.Text = "–"
+min.Parent = head
+Instance.new("UICorner", min).CornerRadius = UDim.new(0, 5)
 
-local function toggle(name, key, callback)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 30)
-    btn.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
-    btn.BorderSizePixel = 0
-    btn.Font = Enum.Font.Gotham
-    btn.TextSize = 13
-    btn.TextColor3 = Color3.fromRGB(200, 200, 210)
-    btn.Text = ("%s: %s"):format(name, CFG[key] and "ON" or "OFF")
-    btn.Parent = list
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+local body = Instance.new("Frame")
+body.Position = UDim2.new(0, 10, 0, 44)
+body.Size = UDim2.new(1, -20, 1, -54)
+body.BackgroundTransparency = 1
+body.Parent = main
 
-    btn.MouseButton1Click:Connect(function()
+local list = Instance.new("UIListLayout")
+list.Padding = UDim.new(0, 6)
+list.SortOrder = Enum.SortOrder.LayoutOrder
+list.Parent = body
+
+local function row(text, height)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, height or 30)
+    b.BackgroundColor3 = Color3.fromRGB(26, 26, 31)
+    b.BorderSizePixel = 0
+    b.Font = Enum.Font.Gotham
+    b.TextSize = 12
+    b.TextColor3 = Color3.fromRGB(198, 198, 210)
+    b.TextXAlignment = Enum.TextXAlignment.Left
+    b.Text = "  " .. text
+    b.Parent = body
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    local s = Instance.new("UIStroke", b)
+    s.Color = Color3.fromRGB(46, 46, 54)
+    s.Thickness = 1
+    return b
+end
+
+local SYM = { on = "●", off = "○" }                 -- "Symbol"
+
+local function toggle(name, key, cb)
+    local b = row(("%s  %s"):format(SYM[CFG[key] and "on" or "off"], name))
+    b.TextColor3 = CFG[key] and Color3.fromRGB(124, 226, 148) or Color3.fromRGB(198, 198, 210)
+    b.MouseButton1Click:Connect(function()
         CFG[key] = not CFG[key]
-        btn.Text = ("%s: %s"):format(name, CFG[key] and "ON" or "OFF")
-        btn.TextColor3 = CFG[key] and Color3.fromRGB(120, 220, 140)
-                                or Color3.fromRGB(200, 200, 210)
-        if callback then callback(CFG[key]) end
+        b.Text = ("  %s  %s"):format(SYM[CFG[key] and "on" or "off"], name)
+        b.TextColor3 = CFG[key] and Color3.fromRGB(124, 226, 148) or Color3.fromRGB(198, 198, 210)
+        saveCfg()
+        if cb then cb(CFG[key]) end
     end)
-    return btn
 end
 
 toggle("Destroy FPS", "destroyFps", destroyFps)
-toggle("Anti AFK",    "antiAfk")
+toggle("Anti AFK", "antiAfk")
 toggle("Auto Equip Best", "autoEquip", autoEquip)
-toggle("Catch At",    "catchAt")
+toggle("Catch At", "catchAt")
+toggle("Cự mua sún", "buy", buy)                    -- "buy"
 
-local modeBtn = Instance.new("TextButton")
-modeBtn.Size = UDim2.new(1, 0, 0, 30)
-modeBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
-modeBtn.BorderSizePixel = 0
+local modeBtn = row("  Cycle Mode")
 modeBtn.Font = Enum.Font.GothamBold
-modeBtn.TextSize = 13
-modeBtn.TextColor3 = Color3.fromRGB(235, 235, 240)
-modeBtn.Text = "Cycle Mode"
-modeBtn.Parent = list
-Instance.new("UICorner", modeBtn).CornerRadius = UDim.new(0, 6)
-
+modeBtn.TextColor3 = Color3.fromRGB(236, 236, 242)
+modeBtn.BackgroundColor3 = Color3.fromRGB(38, 38, 46)
 modeBtn.MouseButton1Click:Connect(function()
     CFG.mode = (CFG.mode == "TRAINING") and "SNIPE CYCLE" or "TRAINING"
-    title.Text = "🔁  " .. CFG.mode
+    title.Text = "🔁  " .. MODES[CFG.mode].label
+    saveCfg()
 end)
 
------------------------------------------------------------------ BIND
-equipRemote = game:GetService("ReplicatedStorage")
-    :FindFirstChild("Remotes")
-    and game.ReplicatedStorage.Remotes:FindFirstChild("Equip")
+local stats = Instance.new("TextLabel")
+stats.Size = UDim2.new(1, 0, 0, 34)
+stats.BackgroundTransparency = 1
+stats.Font = Enum.Font.Code
+stats.TextSize = 11
+stats.TextColor3 = Color3.fromRGB(150, 150, 165)
+stats.TextXAlignment = Enum.TextXAlignment.Left
+stats.Text = "  casts 0 · caught 0 · full misses 0"
+stats.Parent = body
 
-destroyFps()
+RunService.Heartbeat:Connect(function()
+    stats.Text = ("  casts %d · caught %d · full misses %d"):format(CFG.casts, CFG.caught, CFG.fullMisses)
+end)
+
+local buyBox = Instance.new("TextBox")
+buyBox.Size = UDim2.new(1, 0, 0, 28)
+buyBox.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+buyBox.BorderSizePixel = 0
+buyBox.Font = Enum.Font.Gotham
+buyBox.TextSize = 11
+buyBox.TextColor3 = Color3.fromRGB(200, 200, 210)
+buyBox.PlaceholderText = "buy target"
+buyBox.Text = CFG.buyItem
+buyBox.ClearTextOnFocus = false
+buyBox.Parent = body
+Instance.new("UICorner", buyBox).CornerRadius = UDim.new(0, 6)
+buyBox.FocusLost:Connect(function()
+    CFG.buyItem = buyBox.Text
+    saveCfg()
+end)
+
+---------------------------------------------------------------- DRAG / MIN
+local dragging, dragStart, startPos
+head.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging, dragStart, startPos = true, i.Position, main.Position
+    end
+end)
+UserInput.InputChanged:Connect(function(i)
+    if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+        local d = i.Position - dragStart
+        main.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + d.X,
+            startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+UserInput.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+end)
+
+local open = true
+min.MouseButton1Click:Connect(function()
+    open = not open
+    body.Visible = open
+    TweenService:Create(main, TweenInfo.new(0.16), {
+        Size = open and UDim2.fromOffset(250, 344) or UDim2.fromOffset(250, 44),
+    }):Play()
+    min.Text = open and "–" or "+"
+end)
+
+---------------------------------------------------------------- BOOT
+if CFG.destroyFps then destroyFps(true) end
+
+getgenv().VeniceDeob = {
+    cfg = CFG, remotes = R,
+    Destroy = function()
+        if CFG.destroyFps then destroyFps(false) end
+        gui:Destroy()
+    end,
+}
+
+print(("[VeniceDeob] loaded — ver %s, place %d, mode %s"):format(VER, game.PlaceId, CFG.mode))
